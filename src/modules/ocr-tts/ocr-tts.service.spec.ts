@@ -81,6 +81,28 @@ describe('OcrTtsService (FastAPI client)', () => {
       );
     });
 
+    it('passes pageNumber to page_number in FastAPI contract', async () => {
+      http.post.mockReturnValue(
+        of({ data: { audio_key: 'audio/h_p2.mp3', duration_seconds: 5.5 } }),
+      );
+      await service.tts({
+        historyId: 'h',
+        text: 'Page two text',
+        pageNumber: 2,
+      });
+      expect(http.post).toHaveBeenCalledWith(
+        '/tts',
+        {
+          history_id: 'h',
+          text: 'Page two text',
+          voice: undefined,
+          rate: undefined,
+          page_number: 2,
+        },
+        { timeout: 180_000 },
+      );
+    });
+
     it('rejects an empty audio_key', async () => {
       http.post.mockReturnValue(of({ data: { audio_key: '' } }));
       await expect(service.tts({ historyId: 'h', text: 't' })).rejects.toThrow(

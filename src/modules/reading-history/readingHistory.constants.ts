@@ -10,17 +10,18 @@ export const ReadingStatus = {
 export type ReadingStatusType =
   (typeof ReadingStatus)[keyof typeof ReadingStatus];
 
-export const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10 MB
+export const MAX_IMAGE_SIZE = 15 * 1024 * 1024; // 15 MB (supports PDFs & images)
 
 export const ALLOWED_IMAGE_TYPES: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
+  'application/pdf': 'pdf',
 };
 
 /** mimetype comes from the client, so also check the real file signature */
 export function detectImageType(
   buf: Buffer,
-): 'image/png' | 'image/jpeg' | null {
+): 'image/png' | 'image/jpeg' | 'application/pdf' | null {
   if (
     buf.length >= 8 &&
     buf
@@ -36,6 +37,12 @@ export function detectImageType(
     buf[2] === 0xff
   ) {
     return 'image/jpeg';
+  }
+  if (
+    buf.length >= 4 &&
+    buf.subarray(0, 4).equals(Buffer.from([0x25, 0x50, 0x44, 0x46]))
+  ) {
+    return 'application/pdf';
   }
   return null;
 }

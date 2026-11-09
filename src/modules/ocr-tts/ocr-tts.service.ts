@@ -8,10 +8,19 @@ import { firstValueFrom } from 'rxjs';
 export type TtsVoice = 'female' | 'male';
 export type OcrLang = 'id' | 'en' | 'auto';
 
+export interface OcrPageResult {
+  page_number: number;
+  text: string;
+  lines?: number;
+  avg_confidence?: number;
+}
+
 export interface OcrResult {
   text: string;
   lines?: number;
   avg_confidence?: number;
+  total_pages?: number;
+  pages?: OcrPageResult[];
 }
 
 export interface TtsResult {
@@ -26,6 +35,7 @@ export interface TtsParams {
   voice?: TtsVoice;
   lang?: OcrLang;
   rate?: string; // e.g. "-10%" or "+20%"
+  pageNumber?: number;
 }
 
 /**
@@ -61,10 +71,24 @@ export class OcrTtsService {
     return data;
   }
 
-  async tts({ historyId, text, voice, lang, rate }: TtsParams): Promise<TtsResult> {
+  async tts({
+    historyId,
+    text,
+    voice,
+    lang,
+    rate,
+    pageNumber,
+  }: TtsParams): Promise<TtsResult> {
     const data = await this.post<TtsResult>(
       '/tts',
-      { history_id: historyId, text, voice, ...(lang ? { lang } : {}), rate },
+      {
+        history_id: historyId,
+        text,
+        voice,
+        ...(lang ? { lang } : {}),
+        rate,
+        ...(pageNumber !== undefined ? { page_number: pageNumber } : {}),
+      },
       this.ttsTimeoutMs,
     );
     if (typeof data?.audio_key !== 'string' || !data.audio_key) {

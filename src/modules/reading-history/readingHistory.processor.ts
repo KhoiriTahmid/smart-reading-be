@@ -4,6 +4,7 @@ import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job, UnrecoverableError } from 'bullmq';
 import { ReadingHistoryModel } from './readingHistory.entity';
 import { ReadingStatus } from './readingHistory.constants';
+import { ReadingHistoryPage } from './readingHistory.contract';
 import {
   DEFAULT_READING_LANG,
   DEFAULT_READING_VOICE,
@@ -53,30 +54,45 @@ export class ReadingHistoriesProcessor extends WorkerHost {
       : DEFAULT_READING_LANG;
 
     // ---- Stage 1: OCR (skipped on retry when text is already saved) ----
+    let ocrPages = row.pages;
     if (!row.extractedText) {
       await row.update({ status: ReadingStatus.OCR_PROCESSING });
 
-      const { text } = await this.ocrClient.ocr(row.sourceFileKey, lang);
-      const clean = text.trim();
+      const ocrResult = await this.ocrClient.ocr(row.sourceFileKey, lang);
+      const clean = ocrResult.text.trim();
       if (!clean) {
-        // Retrying the same blank image will not change anything
-        throw new UnrecoverableError('No text found in the image');
+        // Retrying the same blank file will not change anything
+        throw new UnrecoverableError('No text found in the document');
       }
+
+      const totalPages =
+        ocrResult.total_pages ?? (ocrResult.pages?.length || 1);
+      const pagesData: ReadingHistoryPage[] = ocrResult.pages?.length
+        ? ocrResult.pages.map((p) => ({
+            pageNumber: p.page_number,
+            text: p.text,
+            lines: p.lines,
+            avgConfidence: p.avg_confidence,
+          }))
+        : [
+            {
+              pageNumber: 1,
+              text: clean,
+              lines: ocrResult.lines,
+              avgConfidence: ocrResult.avg_confidence,
+            },
+          ];
 
       await row.update({
         extractedText: clean,
+        pageCount: totalPages,
+        pages: pagesData,
         status: ReadingStatus.OCR_DONE,
       });
+      ocrPages = pagesData;
     }
 
     // ---- Stage 2: TTS ----
-    let ttsText = row.extractedText!;
-    let truncated = false;
-    if (ttsText.length > TTS_MAX_CHARS) {
-      ttsText = ttsText.slice(0, TTS_MAX_CHARS);
-      truncated = true;
-    }
-
     await row.update({ status: ReadingStatus.TTS_PROCESSING });
 
     const voice: ReadingVoice = READING_VOICES.includes(
@@ -85,20 +101,48 @@ export class ReadingHistoriesProcessor extends WorkerHost {
       ? (row.voice as ReadingVoice)
       : DEFAULT_READING_VOICE;
 
-    const { audio_key } = await this.ocrClient.tts({
-      historyId,
-      text: ttsText,
-      voice,
-      lang,
-    });
+    const currentPages: ReadingHistoryPage[] = (
+      ocrPages ?? [{ pageNumber: 1, text: row.extractedText! }]
+    ).map((p) => ({ ...p }));
+
+    let primaryAudioKey: string | null = null;
+    let anyTruncated = false;
+
+    for (const page of currentPages) {
+      const pageText = page.text?.trim();
+      if (!pageText) {
+        page.audioKey = null;
+        continue;
+      }
+
+      let ttsText = pageText;
+      if (ttsText.length > TTS_MAX_CHARS) {
+        ttsText = ttsText.slice(0, TTS_MAX_CHARS);
+        anyTruncated = true;
+      }
+
+      const { audio_key } = await this.ocrClient.tts({
+        historyId,
+        text: ttsText,
+        voice,
+        lang,
+        pageNumber: currentPages.length > 1 ? page.pageNumber : undefined,
+      });
+
+      page.audioKey = audio_key;
+      if (!primaryAudioKey) {
+        primaryAudioKey = audio_key;
+      }
+    }
 
     await row.update({
-      audioUrl: audio_key, // stores the bucket KEY, presigned on read
+      pages: currentPages,
+      audioUrl: primaryAudioKey, // stores the primary bucket KEY, presigned on read
       status: ReadingStatus.COMPLETED,
       errorMessage: null,
-      ...(truncated
+      ...(anyTruncated
         ? {
-            remark: `Audio generated from the first ${TTS_MAX_CHARS} characters`,
+            remark: `Audio generated from the first ${TTS_MAX_CHARS} characters of oversized pages`,
           }
         : {}),
     });

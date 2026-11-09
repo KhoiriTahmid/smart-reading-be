@@ -86,7 +86,7 @@ export class ReadingHistoriesController {
       fileFilter: (_req, file, cb) => {
         if (!ALLOWED_IMAGE_TYPES[file.mimetype]) {
           return cb(
-            new BadRequestException('Only PNG or JPG images are allowed'),
+            new BadRequestException('Only PNG, JPG, or PDF files are allowed'),
             false,
           );
         }

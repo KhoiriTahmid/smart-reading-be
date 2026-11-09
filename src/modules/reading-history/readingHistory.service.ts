@@ -253,11 +253,18 @@ export class ReadingHistoriesService {
         paranoid: false,
       });
       if (row) {
-        const keys = [row.sourceFileKey, row.audioUrl].filter(
+        const pageAudioKeys = (
+          Array.isArray(row.pages)
+            ? row.pages.map((p) => p.audioKey).filter(Boolean)
+            : []
+        ) as string[];
+
+        const keys = [row.sourceFileKey, row.audioUrl, ...pageAudioKeys].filter(
           (k): k is string => !!k,
         );
+        const uniqueKeys = Array.from(new Set(keys));
         await Promise.all(
-          keys.map((k) =>
+          uniqueKeys.map((k) =>
             this.storage
               .delete(k)
               .catch((err) =>
@@ -284,6 +291,17 @@ export class ReadingHistoriesService {
       data.audioUrl ? this.storage.getPresignedUrl(data.audioUrl) : null,
     ]);
 
-    return { ...data, imageUrl, audioUrl };
+    const pages = Array.isArray(data.pages)
+      ? await Promise.all(
+          data.pages.map(async (page: any) => ({
+            ...page,
+            audioUrl: page.audioKey
+              ? await this.storage.getPresignedUrl(page.audioKey)
+              : null,
+          })),
+        )
+      : data.pages;
+
+    return { ...data, pages, imageUrl, audioUrl };
   }
 }

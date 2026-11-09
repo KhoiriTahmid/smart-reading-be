@@ -93,6 +93,51 @@ describe('ReadingHistoriesProcessor', () => {
     expect(ocrClient.tts).not.toHaveBeenCalled();
   });
 
+  it('processes multi-page document: iterates pages, synthesizes TTS per page, and stores pageCount and pages', async () => {
+    const row = makeRow({});
+    model.findByPk.mockResolvedValue(row);
+    ocrClient.ocr.mockResolvedValue({
+      text: 'Page 1 text\n\nPage 2 text',
+      lines: 4,
+      avg_confidence: 0.95,
+      total_pages: 2,
+      pages: [
+        { page_number: 1, text: 'Page 1 text', lines: 2, avg_confidence: 0.96 },
+        { page_number: 2, text: 'Page 2 text', lines: 2, avg_confidence: 0.94 },
+      ],
+    });
+    ocrClient.tts
+      .mockResolvedValueOnce({ audio_key: 'audio/h-1_p1.mp3' })
+      .mockResolvedValueOnce({ audio_key: 'audio/h-1_p2.mp3' });
+
+    await run();
+
+    expect(ocrClient.tts).toHaveBeenCalledTimes(2);
+    expect(ocrClient.tts).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ text: 'Page 1 text', pageNumber: 1 }),
+    );
+    expect(ocrClient.tts).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ text: 'Page 2 text', pageNumber: 2 }),
+    );
+
+    expect(row.pageCount).toBe(2);
+    expect(row.pages).toHaveLength(2);
+    expect(row.pages[0]).toMatchObject({
+      pageNumber: 1,
+      text: 'Page 1 text',
+      audioKey: 'audio/h-1_p1.mp3',
+    });
+    expect(row.pages[1]).toMatchObject({
+      pageNumber: 2,
+      text: 'Page 2 text',
+      audioKey: 'audio/h-1_p2.mp3',
+    });
+    expect(row.audioUrl).toBe('audio/h-1_p1.mp3');
+    expect(row.status).toBe(ReadingStatus.COMPLETED);
+  });
+
   it('truncates very long text and records a remark', async () => {
     const row = makeRow({ extractedText: 'a'.repeat(TTS_MAX_CHARS + 50) });
     model.findByPk.mockResolvedValue(row);

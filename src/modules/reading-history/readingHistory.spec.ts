@@ -105,7 +105,47 @@ describe('ReadingHistories (OCR + TTS Pipeline)', () => {
       expect(res.audioUrl).toBeNull();
     });
 
-    it('rejects files whose magic bytes do not match PNG or JPG', async () => {
+    it('accepts valid PDF file and enqueues job', async () => {
+      const fakeRow = {
+        historyId: 'hist-pdf-1',
+        get: () => ({
+          historyId: 'hist-pdf-1',
+          name: 'book.pdf',
+          voice: 'female',
+          status: ReadingStatus.PENDING,
+          sourceFileKey: 'uploads/hist-pdf-1/source.pdf',
+          pageCount: 1,
+          pages: null,
+          extractedText: null,
+          audioUrl: null,
+          errorMessage: null,
+        }),
+        update: jest.fn(),
+      };
+      mockModel.create.mockResolvedValue(fakeRow);
+      mockQueue.add.mockResolvedValue({});
+
+      const file = {
+        buffer: Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]),
+        mimetype: 'application/pdf',
+        originalname: 'book.pdf',
+      } as Express.Multer.File;
+
+      const res = await service.create(file, {
+        voice: 'female',
+        createdByUserId: 'user-1',
+        metaUser: { userId: 'user-1' } as any,
+      });
+
+      expect(mockStorage.put).toHaveBeenCalledWith(
+        expect.stringMatching(/^uploads\/.*\/source\.pdf$/),
+        file.buffer,
+        'application/pdf',
+      );
+      expect(res.status).toBe(ReadingStatus.PENDING);
+    });
+
+    it('rejects files whose magic bytes do not match PNG or JPG or PDF', async () => {
       const badFile = {
         buffer: Buffer.from('not-an-image'),
         mimetype: 'image/png',

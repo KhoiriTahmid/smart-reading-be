@@ -99,3 +99,12 @@ export class DeleteReadingHistoryRequest {
   @IsBoolean()
   isForceDelete?: boolean;
 }
+
+export interface ReadingHistoryPage {
+  pageNumber: number;
+  text: string;
+  lines?: number;
+  avgConfidence?: number;
+  audioKey?: string | null;
+  audioUrl?: string | null;
+}

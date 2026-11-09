@@ -9,6 +9,7 @@ import { BaseModelWithMetaUser } from '../common/base.entity';
 import { UserModel } from '../users/users.entity';
 import { DeviceModel } from '../devices/devices.entity';
 import { ReadingVoice } from './readingHistory.pipeline';
+import { ReadingHistoryPage } from './readingHistory.contract';
 
 @Table({
   tableName: 'reading_histories',
@@ -37,6 +38,12 @@ export class ReadingHistoryModel extends BaseModelWithMetaUser {
 
   @Column({ type: DataType.STRING(100), allowNull: true })
   declare sourceMimeType: string | null;
+
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 1 })
+  declare pageCount: number;
+
+  @Column({ type: DataType.JSONB, allowNull: true })
+  declare pages: ReadingHistoryPage[] | null;
 
   @Column({ type: DataType.STRING(10), allowNull: false, defaultValue: 'female' })
   declare voice: ReadingVoice;
