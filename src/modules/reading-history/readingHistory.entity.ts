@@ -27,6 +27,9 @@ export class ReadingHistoryModel extends BaseModelWithMetaUser {
   @Column({ type: DataType.STRING, allowNull: true })
   declare name: string | null;
 
+  @Column({ type: DataType.STRING(255), allowNull: true })
+  declare collectionName: string | null;
+
   @Column({ type: DataType.TEXT, allowNull: true })
   declare extractedText: string | null;
 
@@ -50,6 +53,13 @@ export class ReadingHistoryModel extends BaseModelWithMetaUser {
 
   @Column({ type: DataType.STRING(20), allowNull: false })
   declare status: string;
+
+  @Column({
+    type: DataType.STRING(20),
+    allowNull: false,
+    defaultValue: 'PUBLIC',
+  })
+  declare visibility: 'PUBLIC' | 'PRIVATE';
 
   @Column({ type: DataType.STRING, allowNull: true })
   declare remark: string | null;

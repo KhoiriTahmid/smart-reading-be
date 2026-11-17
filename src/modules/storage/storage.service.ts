@@ -19,6 +19,7 @@ export class StorageService {
       region: config.getOrThrow<string>('S3_REGION'),
       endpoint: config.getOrThrow<string>('S3_ENDPOINT'),
       forcePathStyle: true,
+      maxAttempts: 5,
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
       credentials: {

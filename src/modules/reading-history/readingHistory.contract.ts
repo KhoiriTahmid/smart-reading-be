@@ -1,9 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
@@ -18,6 +21,9 @@ import {
   ReadingLang,
   ReadingVoice,
 } from './readingHistory.pipeline';
+
+export const READING_VISIBILITY = ['PUBLIC', 'PRIVATE'] as const;
+export type ReadingVisibilityType = (typeof READING_VISIBILITY)[number];
 
 export class CreateReadingHistoryRequest {
   @ApiProperty({ type: 'string', format: 'binary' })
@@ -38,6 +44,17 @@ export class CreateReadingHistoryRequest {
   @IsString()
   @MaxLength(255)
   name?: string;
+
+  @ApiPropertyOptional({ maxLength: 255 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  collectionName?: string;
+
+  @ApiPropertyOptional({ enum: READING_VISIBILITY, default: 'PRIVATE' })
+  @IsOptional()
+  @IsIn([...READING_VISIBILITY])
+  visibility?: ReadingVisibilityType;
 }
 
 export class UpdateReadingHistoryRequest {
@@ -51,7 +68,54 @@ export class UpdateReadingHistoryRequest {
   @IsOptional()
   @IsString()
   @MaxLength(255)
+  collectionName?: string;
+
+  @ApiPropertyOptional({ enum: READING_VISIBILITY })
+  @IsOptional()
+  @IsIn([...READING_VISIBILITY])
+  visibility?: ReadingVisibilityType;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
   remark?: string;
+}
+
+export class MergeReadingHistoriesRequest {
+  @ApiProperty({
+    type: [String],
+    description: 'Ordered list of historyIds to unite into one multi-page record',
+  })
+  @IsArray()
+  @ArrayMinSize(2)
+  @IsUUID('all', { each: true })
+  declare historyIds: string[];
+
+  @ApiProperty({ example: 'Buku Ekonomi Makro - Gabungan Bab 1-3' })
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(255)
+  @Transform(({ value }) => value?.trim())
+  declare targetName: string;
+
+  @ApiPropertyOptional({ example: 'Koleksi Semester Ganjil' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  @Transform(({ value }) => value?.trim())
+  declare collectionName?: string;
+
+  @ApiPropertyOptional({ enum: READING_VISIBILITY, default: 'PRIVATE' })
+  @IsOptional()
+  @IsIn([...READING_VISIBILITY])
+  declare visibility?: ReadingVisibilityType;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  declare deleteOriginals?: boolean;
 }
 
 export class FindOneReadingHistoryRequest {
@@ -66,6 +130,11 @@ export class FindAllReadingHistoryRequest {
   @IsString()
   search?: string;
 
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  collectionName?: string;
+
   @ApiPropertyOptional({ enum: ['active', 'archive'], default: 'active' })
   @IsOptional()
   @IsIn(['active', 'archive'])
@@ -75,6 +144,16 @@ export class FindAllReadingHistoryRequest {
   @IsOptional()
   @IsIn(Object.values(ReadingStatus))
   readingStatus?: string;
+
+  @ApiPropertyOptional({ enum: READING_VISIBILITY })
+  @IsOptional()
+  @IsIn([...READING_VISIBILITY])
+  visibility?: ReadingVisibilityType;
+
+  @ApiPropertyOptional({ enum: ['device', 'web'] })
+  @IsOptional()
+  @IsIn(['device', 'web'])
+  source?: 'device' | 'web';
 
   @ApiPropertyOptional({ default: 10 })
   @IsOptional()

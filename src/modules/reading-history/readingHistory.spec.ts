@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -301,6 +302,81 @@ describe('ReadingHistories (OCR + TTS Pipeline)', () => {
       await expect(
         processor.process({ data: { historyId: 'hist-blank' } } as any),
       ).rejects.toThrow(UnrecoverableError);
+    });
+  });
+
+  describe('ReadingHistoriesService visibility (PRIVATE vs PUBLIC)', () => {
+    it('blocks a regular user from viewing another user PRIVATE reading history in findOne', async () => {
+      mockModel.findOne.mockResolvedValue({
+        historyId: 'hist-priv-1',
+        visibility: 'PRIVATE',
+        createdByUserId: 'owner-user-1',
+        get: () => ({
+          historyId: 'hist-priv-1',
+          visibility: 'PRIVATE',
+          createdByUserId: 'owner-user-1',
+          sourceFileKey: null,
+          audioUrl: null,
+        }),
+      });
+
+      await expect(
+        service.findOne(
+          { historyId: 'hist-priv-1' },
+          {
+            userId: 'other-user-2',
+            permissions: { 'READING_HISTORY.DETAIL': true },
+          },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('allows the creator user to view their own PRIVATE reading history in findOne', async () => {
+      mockModel.findOne.mockResolvedValue({
+        historyId: 'hist-priv-1',
+        visibility: 'PRIVATE',
+        createdByUserId: 'owner-user-1',
+        get: () => ({
+          historyId: 'hist-priv-1',
+          visibility: 'PRIVATE',
+          createdByUserId: 'owner-user-1',
+          sourceFileKey: null,
+          audioUrl: null,
+        }),
+      });
+
+      const res = await service.findOne(
+        { historyId: 'hist-priv-1' },
+        {
+          userId: 'owner-user-1',
+          permissions: { 'READING_HISTORY.DETAIL': true },
+        },
+      );
+      expect(res.historyId).toBe('hist-priv-1');
+    });
+
+    it('allows an admin user (FULL_ACCESS) to view any PRIVATE reading history in findOne', async () => {
+      mockModel.findOne.mockResolvedValue({
+        historyId: 'hist-priv-1',
+        visibility: 'PRIVATE',
+        createdByUserId: 'owner-user-1',
+        get: () => ({
+          historyId: 'hist-priv-1',
+          visibility: 'PRIVATE',
+          createdByUserId: 'owner-user-1',
+          sourceFileKey: null,
+          audioUrl: null,
+        }),
+      });
+
+      const res = await service.findOne(
+        { historyId: 'hist-priv-1' },
+        {
+          userId: 'admin-99',
+          permissions: { FULL_ACCESS: true },
+        },
+      );
+      expect(res.historyId).toBe('hist-priv-1');
     });
   });
 });

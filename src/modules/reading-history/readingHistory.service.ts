@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -11,6 +12,7 @@ import { FindAndCountOptions, Op } from 'sequelize';
 import { v4 as uuidv4 } from 'uuid';
 import { ReadingHistoryModel } from './readingHistory.entity';
 import { UserModel } from '../users/users.entity';
+import { DeviceModel } from '../devices/devices.entity';
 import { StorageService } from '../storage/storage.service';
 import { generatePaginationResponse } from 'src/helpers/parse';
 import { BaseUserInfoRequest } from '../common/base.contract';
@@ -23,12 +25,16 @@ import {
   DeleteReadingHistoryRequest,
   FindAllReadingHistoryRequest,
   FindOneReadingHistoryRequest,
+  MergeReadingHistoriesRequest,
+  ReadingHistoryPage,
+  ReadingVisibilityType,
   UpdateReadingHistoryRequest,
 } from './readingHistory.contract';
 import { Queue } from 'bullmq';
 import {
   DEFAULT_READING_LANG,
   DEFAULT_READING_VOICE,
+  READING_APPEND_JOB_NAME,
   READING_JOB_NAME,
   READING_JOB_OPTIONS,
   READINGS_QUEUE,
@@ -48,21 +54,66 @@ export class ReadingHistoriesService {
     @InjectQueue(READINGS_QUEUE) private readonly queue: Queue,
   ) {}
 
-  async findAll(params: FindAllReadingHistoryRequest) {
-    const { search, limit, offset, status = 'active', readingStatus } = params;
-    let where: Record<string, any> = {};
+  private isAdminUser(user?: {
+    userId?: string;
+    permissions?: Record<string, boolean>;
+  }): boolean {
+    if (!user) return true;
+    return Boolean(
+      user.permissions?.['FULL_ACCESS'] ||
+      user.permissions?.['USER.LIST'] ||
+      user.permissions?.['ROLE.LIST'],
+    );
+  }
 
-    if (status === 'archive') where.deletedAt = { [Op.not]: null };
-    if (readingStatus) where.status = readingStatus;
+  async findAll(
+    params: FindAllReadingHistoryRequest,
+    user?: { userId?: string; permissions?: Record<string, boolean> },
+  ) {
+    const {
+      search,
+      collectionName,
+      visibility,
+      source,
+      limit,
+      offset,
+      status = 'active',
+      readingStatus,
+    } = params;
+    const conditions: Record<string, any>[] = [];
+
+    if (status === 'archive')
+      conditions.push({ deletedAt: { [Op.not]: null } });
+    if (readingStatus) conditions.push({ status: readingStatus });
+    if (collectionName) conditions.push({ collectionName });
+    if (visibility) conditions.push({ visibility });
+    if (source === 'device') {
+      conditions.push({ createdByDeviceId: { [Op.not]: null } });
+    } else if (source === 'web') {
+      conditions.push({ createdByDeviceId: null });
+    }
     if (search) {
-      where = {
-        ...where,
+      conditions.push({
         [Op.or]: [
           { name: { [Op.iLike]: `%${search}%` } },
+          { collectionName: { [Op.iLike]: `%${search}%` } },
           { extractedText: { [Op.iLike]: `%${search}%` } },
         ],
-      };
+      });
     }
+
+    if (user?.userId && !this.isAdminUser(user)) {
+      conditions.push({
+        [Op.or]: [
+          { visibility: 'PUBLIC' },
+          { visibility: null },
+          { createdByUserId: user.userId },
+        ],
+      });
+    }
+
+    const where: Record<string, any> =
+      conditions.length > 0 ? { [Op.and]: conditions } : {};
 
     const options: FindAndCountOptions = {
       where,
@@ -85,7 +136,10 @@ export class ReadingHistoriesService {
     };
   }
 
-  async findOne({ historyId }: FindOneReadingHistoryRequest) {
+  async findOne(
+    { historyId }: FindOneReadingHistoryRequest,
+    user?: { userId?: string; permissions?: Record<string, boolean> },
+  ) {
     const result = await this.readingHistoryModel.findOne({
       where: { historyId },
       include: [
@@ -97,50 +151,27 @@ export class ReadingHistoriesService {
       ],
     });
     if (!result) throw new NotFoundException();
+
+    if (
+      user?.userId &&
+      !this.isAdminUser(user) &&
+      result.visibility === 'PRIVATE' &&
+      result.createdByUserId !== user.userId
+    ) {
+      throw new ForbiddenException(
+        'Reading history is private and only accessible to its creator or an administrator',
+      );
+    }
+
     return await this.toResponse(result);
   }
-
-  // async create(
-  //   file: Express.Multer.File,
-  //   params: { name?: string } & BaseUserInfoRequest,
-  // ) {
-  //   if (!file) throw new BadRequestException('file is required');
-
-  //   // Don't trust the client's mimetype: check the real file signature
-  //   const detected = detectImageType(file.buffer);
-  //   if (!detected || detected !== file.mimetype) {
-  //     throw new BadRequestException('Only valid PNG or JPG images are allowed');
-  //   }
-
-  //   const historyId = uuidv4();
-  //   const key = `uploads/${historyId}/source.${ALLOWED_IMAGE_TYPES[detected]}`;
-
-  //   await this.storage.put(key, file.buffer, detected);
-
-  //   try {
-  //     const result = await this.readingHistoryModel.create({
-  //       ...params,
-  //       name: params.name ?? file.originalname,
-  //       historyId,
-  //       status: ReadingStatus.PENDING,
-  //       sourceFileKey: key,
-  //       sourceMimeType: detected,
-  //     });
-
-  //     // TODO (OCR step): enqueue the job here, e.g.
-  //     // await this.readingsQueue.add('process', { historyId }, { jobId: historyId, ... });
-
-  //     return await this.toResponse(result);
-  //   } catch (e) {
-  //     await this.storage.delete(key).catch(() => undefined);
-  //     throw e;
-  //   }
-  // }
 
   async create(
     file: Express.Multer.File,
     params: {
       name?: string;
+      collectionName?: string;
+      visibility?: ReadingVisibilityType;
       voice?: ReadingVoice;
       lang?: ReadingLang;
     } & BaseUserInfoRequest,
@@ -148,13 +179,16 @@ export class ReadingHistoriesService {
     if (!file) throw new BadRequestException('file is required');
 
     const detected = detectImageType(file.buffer);
-    if (!detected || detected !== file.mimetype) {
-      throw new BadRequestException('Only valid PNG or JPG images are allowed');
+    if (!detected || !ALLOWED_IMAGE_TYPES[detected]) {
+      throw new BadRequestException(
+        'Only valid PNG, JPG, or PDF files are allowed',
+      );
     }
 
     const historyId = uuidv4();
     const key = `uploads/${historyId}/source.${ALLOWED_IMAGE_TYPES[detected]}`;
     const lang = params.lang ?? DEFAULT_READING_LANG;
+    const visibility: ReadingVisibilityType = params.visibility ?? 'PRIVATE';
 
     await this.storage.put(key, file.buffer, detected);
 
@@ -163,15 +197,16 @@ export class ReadingHistoriesService {
       row = await this.readingHistoryModel.create({
         ...params,
         name: params.name ?? file.originalname,
+        collectionName: params.collectionName ?? null,
+        visibility,
         voice: params.voice ?? DEFAULT_READING_VOICE,
-        metaDevice: { lang },
+        metaDevice: { lang, visibility },
         historyId,
         status: ReadingStatus.PENDING,
         sourceFileKey: key,
         sourceMimeType: detected,
       });
     } catch (e) {
-      // DB insert failed: don't leave an orphan file in the bucket
       await this.storage.delete(key).catch(() => undefined);
       throw e;
     }
@@ -194,8 +229,260 @@ export class ReadingHistoriesService {
     return await this.toResponse(row);
   }
 
+  async createFromDevice(
+    file: Express.Multer.File,
+    params: {
+      name?: string;
+      voice?: ReadingVoice;
+      lang?: ReadingLang;
+      device: DeviceModel;
+    },
+  ) {
+    if (!file) throw new BadRequestException('file is required');
+
+    const detected = detectImageType(file.buffer);
+    if (!detected || !ALLOWED_IMAGE_TYPES[detected]) {
+      throw new BadRequestException(
+        'Only valid PNG, JPG, or PDF files are allowed',
+      );
+    }
+
+    const { device } = params;
+    const now = new Date();
+    const isSessionActive =
+      device.sessionExpiresAt && new Date(device.sessionExpiresAt) > now;
+
+    // Refresh the 30-minute inactivity window when the user presses scan on the physical device
+    if (isSessionActive && typeof device.update === 'function') {
+      await device
+        .update({
+          sessionExpiresAt: new Date(Date.now() + 30 * 60 * 1000),
+        })
+        .catch(() => undefined);
+    }
+
+    const isSessionValid = device.activeReadingHistoryId && isSessionActive;
+
+    if (isSessionValid && device.activeReadingHistoryId) {
+      return await this.appendPagesFromDevice(
+        device.activeReadingHistoryId,
+        file,
+        detected,
+        params,
+      );
+    }
+
+    const historyId = uuidv4();
+    const key = `uploads/${historyId}/source.${ALLOWED_IMAGE_TYPES[detected]}`;
+    const lang = params.lang ?? DEFAULT_READING_LANG;
+
+    await this.storage.put(key, file.buffer, detected);
+
+    const ownerUserId = device.activeSessionUserId ?? device.createdByUserId;
+    const visibility: ReadingVisibilityType =
+      device.activeSessionVisibility ?? 'PRIVATE';
+
+    let row: ReadingHistoryModel;
+    try {
+      row = await this.readingHistoryModel.create({
+        historyId,
+        name: params.name ?? `Scan ${device.serialNumber}`,
+        voice: params.voice ?? DEFAULT_READING_VOICE,
+        status: ReadingStatus.PENDING,
+        visibility,
+        sourceFileKey: key,
+        sourceMimeType: detected,
+        createdByDeviceId: device.deviceId,
+        createdByUserId: ownerUserId,
+        metaDevice: {
+          serialNumber: device.serialNumber,
+          lang,
+          visibility,
+          source: 'raspberry-pi',
+        },
+      });
+    } catch (e) {
+      await this.storage.delete(key).catch(() => undefined);
+      throw e;
+    }
+
+    try {
+      await this.enqueue(historyId, lang);
+    } catch (e) {
+      this.logger.error(
+        `Failed to enqueue device scan ${historyId}: ${(e as Error).message}`,
+      );
+      await row.update({
+        status: ReadingStatus.FAILED,
+        errorMessage: 'Failed to enqueue job',
+      });
+      throw new ServiceUnavailableException(
+        'Could not queue the reading job. It can be retried later.',
+      );
+    }
+
+    const res = await this.toResponse(row);
+    return { ...res, startPage: 1 };
+  }
+
+  async appendPagesFromDevice(
+    existingHistoryId: string,
+    file: Express.Multer.File,
+    detectedMime: 'image/png' | 'image/jpeg' | 'application/pdf',
+    params: {
+      voice?: ReadingVoice;
+      lang?: ReadingLang;
+      device: DeviceModel;
+    },
+  ) {
+    const existing = await this.readingHistoryModel.findByPk(existingHistoryId);
+    if (!existing) {
+      return await this.createFromDevice(file, {
+        ...params,
+        device: {
+          ...params.device,
+          activeReadingHistoryId: null,
+        } as unknown as DeviceModel,
+      });
+    }
+
+    const startPageNumber = (existing.pages?.length ?? 0) + 1;
+    const ext = ALLOWED_IMAGE_TYPES[detectedMime];
+    const scanKey = `uploads/${existing.historyId}/scan_${startPageNumber}_${Date.now()}.${ext}`;
+    const lang = params.lang ?? DEFAULT_READING_LANG;
+
+    await this.storage.put(scanKey, file.buffer, detectedMime);
+
+    await existing.update({
+      status: ReadingStatus.PENDING,
+      errorMessage: null,
+      ...(existing.sourceFileKey
+        ? {}
+        : { sourceFileKey: scanKey, sourceMimeType: detectedMime }),
+    });
+
+    await this.queue.add(
+      READING_APPEND_JOB_NAME,
+      {
+        historyId: existing.historyId,
+        scanKey,
+        startPageNumber,
+        lang,
+      },
+      {
+        ...READING_JOB_OPTIONS,
+        jobId: `${existing.historyId}-append-${startPageNumber}-${Date.now()}`,
+      },
+    );
+
+    const res = await this.toResponse(existing);
+    return { ...res, startPage: startPageNumber };
+  }
+
+  async getDeviceJobStatus(historyId: string) {
+    const data = await this.findOne({ historyId });
+    return {
+      historyId: data.historyId,
+      status: data.status,
+      pageCount: data.pageCount,
+      extractedText: data.extractedText,
+      audioUrl: data.audioUrl,
+      pages: (data.pages ?? []).map((p: any) => ({
+        pageNumber: p.pageNumber,
+        text: p.text,
+        ocrText: p.text,
+        audioUrl: p.audioUrl,
+      })),
+      errorMessage: data.errorMessage,
+    };
+  }
+
+  async mergeHistories(
+    params: MergeReadingHistoriesRequest & BaseUserInfoRequest,
+  ) {
+    const { historyIds, targetName, collectionName, deleteOriginals } = params;
+    const rows = await this.readingHistoryModel.findAll({
+      where: { historyId: { [Op.in]: historyIds } },
+    });
+
+    if (rows.length < 2) {
+      throw new BadRequestException(
+        'At least 2 valid reading histories are required to merge',
+      );
+    }
+
+    // Preserve order of historyIds requested by user
+    const rowMap = new Map(rows.map((r) => [r.historyId, r]));
+    const orderedRows = historyIds
+      .map((id) => rowMap.get(id))
+      .filter((r): r is ReadingHistoryModel => !!r);
+
+    const combinedPages: ReadingHistoryPage[] = [];
+    let nextPageNum = 1;
+
+    for (const row of orderedRows) {
+      if (Array.isArray(row.pages) && row.pages.length > 0) {
+        for (const p of row.pages) {
+          combinedPages.push({
+            ...p,
+            pageNumber: nextPageNum++,
+          });
+        }
+      } else if (row.extractedText) {
+        combinedPages.push({
+          pageNumber: nextPageNum++,
+          text: row.extractedText,
+          audioKey: row.audioUrl ?? null,
+        });
+      }
+    }
+
+    const combinedText = combinedPages
+      .map((p) => p.text?.trim())
+      .filter(Boolean)
+      .join('\n\n');
+
+    const firstSourceRow = orderedRows.find((r) => r.sourceFileKey);
+    const firstAudioKey =
+      combinedPages.find((p) => p.audioKey)?.audioKey ??
+      orderedRows.find((r) => r.audioUrl)?.audioUrl ??
+      null;
+
+    const firstDeviceRow = orderedRows.find((r) => r.createdByDeviceId);
+
+    const merged = await this.readingHistoryModel.create({
+      historyId: uuidv4(),
+      name: targetName,
+      collectionName: collectionName ?? null,
+      visibility: params.visibility ?? 'PRIVATE',
+      extractedText: combinedText || null,
+      audioUrl: firstAudioKey,
+      sourceFileKey: firstSourceRow?.sourceFileKey ?? null,
+      sourceMimeType: firstSourceRow?.sourceMimeType ?? null,
+      pageCount: Math.max(1, combinedPages.length),
+      pages: combinedPages,
+      voice: orderedRows[0]?.voice ?? DEFAULT_READING_VOICE,
+      status: ReadingStatus.COMPLETED,
+      createdByUserId: params.createdByUserId,
+      createdByDeviceId: firstDeviceRow?.createdByDeviceId ?? null,
+      metaUser: params.metaUser,
+      metaDevice: {
+        mergedFrom: historyIds,
+        mergedAt: new Date().toISOString(),
+      },
+    });
+
+    if (deleteOriginals) {
+      await this.readingHistoryModel.destroy({
+        where: { historyId: { [Op.in]: historyIds } },
+        force: false,
+      });
+    }
+
+    return await this.toResponse(merged);
+  }
+
   private async enqueue(historyId: string, lang?: ReadingLang) {
-    // jobId = historyId: the same reading can never be queued twice
     await this.queue.add(
       READING_JOB_NAME,
       { historyId, ...(lang ? { lang } : {}) },
@@ -211,7 +498,6 @@ export class ReadingHistoriesService {
       throw new BadRequestException('Only failed readings can be retried');
     }
 
-    // A finished-but-failed job with the same id would block queue.add()
     const existing = await this.queue.getJob(historyId);
     if (existing) {
       try {

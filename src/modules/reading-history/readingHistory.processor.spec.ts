@@ -138,6 +138,55 @@ describe('ReadingHistoriesProcessor', () => {
     expect(row.status).toBe(ReadingStatus.COMPLETED);
   });
 
+  it('processes append job (process-append): appends newly scanned pages starting at startPageNumber', async () => {
+    const row = makeRow({
+      pageCount: 2,
+      extractedText: 'Page 1\n\nPage 2',
+      audioUrl: 'audio/h-1_p1.mp3',
+      pages: [
+        { pageNumber: 1, text: 'Page 1', audioKey: 'audio/h-1_p1.mp3' },
+        { pageNumber: 2, text: 'Page 2', audioKey: 'audio/h-1_p2.mp3' },
+      ],
+    });
+    model.findByPk.mockResolvedValue(row);
+    ocrClient.ocr.mockResolvedValue({
+      text: 'Page 3 left\n\nPage 4 right',
+      total_pages: 2,
+      pages: [
+        { page_number: 1, text: 'Page 3 left', lines: 3, avg_confidence: 0.97 },
+        { page_number: 2, text: 'Page 4 right', lines: 3, avg_confidence: 0.95 },
+      ],
+    });
+    ocrClient.tts
+      .mockResolvedValueOnce({ audio_key: 'audio/h-1_p3.mp3' })
+      .mockResolvedValueOnce({ audio_key: 'audio/h-1_p4.mp3' });
+
+    await processor.process({
+      name: 'process-append',
+      data: {
+        historyId: 'h-1',
+        scanKey: 'uploads/h-1/scan_3.pdf',
+        startPageNumber: 3,
+        lang: 'id',
+      },
+    } as any);
+
+    expect(ocrClient.ocr).toHaveBeenCalledWith('uploads/h-1/scan_3.pdf', 'id');
+    expect(row.pageCount).toBe(4);
+    expect(row.pages).toHaveLength(4);
+    expect(row.pages[2]).toMatchObject({
+      pageNumber: 3,
+      text: 'Page 3 left',
+      audioKey: 'audio/h-1_p3.mp3',
+    });
+    expect(row.pages[3]).toMatchObject({
+      pageNumber: 4,
+      text: 'Page 4 right',
+      audioKey: 'audio/h-1_p4.mp3',
+    });
+    expect(row.status).toBe(ReadingStatus.COMPLETED);
+  });
+
   it('truncates very long text and records a remark', async () => {
     const row = makeRow({ extractedText: 'a'.repeat(TTS_MAX_CHARS + 50) });
     model.findByPk.mockResolvedValue(row);

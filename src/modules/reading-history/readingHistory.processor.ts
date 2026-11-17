@@ -8,6 +8,7 @@ import { ReadingHistoryPage } from './readingHistory.contract';
 import {
   DEFAULT_READING_LANG,
   DEFAULT_READING_VOICE,
+  READING_APPEND_JOB_NAME,
   READINGS_QUEUE,
   READING_LANGS,
   READING_VOICES,
@@ -34,8 +35,18 @@ export class ReadingHistoriesProcessor extends WorkerHost {
   }
 
   async process(
-    job: Job<{ historyId: string; lang?: ReadingLang }>,
+    job: Job<{
+      historyId: string;
+      lang?: ReadingLang;
+      scanKey?: string;
+      startPageNumber?: number;
+    }>,
   ): Promise<void> {
+    if (job.name === READING_APPEND_JOB_NAME) {
+      await this.processAppendJob(job);
+      return;
+    }
+
     const { historyId, lang: jobLang } = job.data;
 
     const row = await this.readingHistoryModel.findByPk(historyId);
@@ -61,7 +72,6 @@ export class ReadingHistoriesProcessor extends WorkerHost {
       const ocrResult = await this.ocrClient.ocr(row.sourceFileKey, lang);
       const clean = ocrResult.text.trim();
       if (!clean) {
-        // Retrying the same blank file will not change anything
         throw new UnrecoverableError('No text found in the document');
       }
 
@@ -108,11 +118,12 @@ export class ReadingHistoriesProcessor extends WorkerHost {
     let primaryAudioKey: string | null = null;
     let anyTruncated = false;
 
-    for (const page of currentPages) {
+    const TTS_CONCURRENCY = 3;
+    const ttsTasks = currentPages.map((page) => async () => {
       const pageText = page.text?.trim();
       if (!pageText) {
         page.audioKey = null;
-        continue;
+        return;
       }
 
       let ttsText = pageText;
@@ -130,14 +141,19 @@ export class ReadingHistoriesProcessor extends WorkerHost {
       });
 
       page.audioKey = audio_key;
-      if (!primaryAudioKey) {
-        primaryAudioKey = audio_key;
-      }
+    });
+
+    for (let i = 0; i < ttsTasks.length; i += TTS_CONCURRENCY) {
+      const batch = ttsTasks.slice(i, i + TTS_CONCURRENCY);
+      await Promise.all(batch.map((task) => task()));
     }
+
+    const firstPageWithAudio = currentPages.find((p) => p.audioKey);
+    primaryAudioKey = firstPageWithAudio?.audioKey ?? null;
 
     await row.update({
       pages: currentPages,
-      audioUrl: primaryAudioKey, // stores the primary bucket KEY, presigned on read
+      audioUrl: primaryAudioKey,
       status: ReadingStatus.COMPLETED,
       errorMessage: null,
       ...(anyTruncated
@@ -145,6 +161,125 @@ export class ReadingHistoriesProcessor extends WorkerHost {
             remark: `Audio generated from the first ${TTS_MAX_CHARS} characters of oversized pages`,
           }
         : {}),
+    });
+  }
+
+  private async processAppendJob(
+    job: Job<{
+      historyId: string;
+      lang?: ReadingLang;
+      scanKey?: string;
+      startPageNumber?: number;
+    }>,
+  ): Promise<void> {
+    const {
+      historyId,
+      scanKey,
+      startPageNumber = 1,
+      lang: jobLang,
+    } = job.data;
+
+    const row = await this.readingHistoryModel.findByPk(historyId);
+    if (!row) {
+      throw new UnrecoverableError('Reading history not found (deleted?)');
+    }
+    if (!scanKey) {
+      throw new UnrecoverableError('Append job is missing scanKey');
+    }
+
+    const storedLang = (row.metaDevice as { lang?: string } | null)?.lang;
+    const rawLang = jobLang ?? storedLang;
+    const lang: ReadingLang = READING_LANGS.includes(rawLang as ReadingLang)
+      ? (rawLang as ReadingLang)
+      : DEFAULT_READING_LANG;
+
+    await row.update({ status: ReadingStatus.OCR_PROCESSING });
+
+    const ocrResult = await this.ocrClient.ocr(scanKey, lang);
+    const clean = ocrResult.text.trim();
+    if (!clean) {
+      throw new UnrecoverableError('No text found in the scanned pages');
+    }
+
+    const newPages: ReadingHistoryPage[] = ocrResult.pages?.length
+      ? ocrResult.pages.map((p, idx) => ({
+          pageNumber: startPageNumber + idx,
+          text: p.text,
+          lines: p.lines,
+          avgConfidence: p.avg_confidence,
+        }))
+      : [
+          {
+            pageNumber: startPageNumber,
+            text: clean,
+            lines: ocrResult.lines,
+            avgConfidence: ocrResult.avg_confidence,
+          },
+        ];
+
+    await row.update({ status: ReadingStatus.TTS_PROCESSING });
+
+    const voice: ReadingVoice = READING_VOICES.includes(
+      row.voice as ReadingVoice,
+    )
+      ? (row.voice as ReadingVoice)
+      : DEFAULT_READING_VOICE;
+
+    const TTS_CONCURRENCY = 3;
+    const ttsTasks = newPages.map((page) => async () => {
+      const pageText = page.text?.trim();
+      if (!pageText) {
+        page.audioKey = null;
+        return;
+      }
+
+      const ttsText =
+        pageText.length > TTS_MAX_CHARS
+          ? pageText.slice(0, TTS_MAX_CHARS)
+          : pageText;
+
+      const { audio_key } = await this.ocrClient.tts({
+        historyId,
+        text: ttsText,
+        voice,
+        lang,
+        pageNumber: page.pageNumber,
+      });
+
+      page.audioKey = audio_key;
+    });
+
+    for (let i = 0; i < ttsTasks.length; i += TTS_CONCURRENCY) {
+      const batch = ttsTasks.slice(i, i + TTS_CONCURRENCY);
+      await Promise.all(batch.map((task) => task()));
+    }
+
+    const existingPages = Array.isArray(row.pages) ? [...row.pages] : [];
+    const pageMap = new Map<number, ReadingHistoryPage>();
+    for (const p of existingPages) {
+      pageMap.set(p.pageNumber, p);
+    }
+    for (const p of newPages) {
+      pageMap.set(p.pageNumber, p);
+    }
+
+    const mergedPages = Array.from(pageMap.values()).sort(
+      (a, b) => a.pageNumber - b.pageNumber,
+    );
+    const fullText = mergedPages
+      .map((p) => p.text?.trim())
+      .filter(Boolean)
+      .join('\n\n');
+    const primaryAudioKey =
+      row.audioUrl ?? mergedPages.find((p) => p.audioKey)?.audioKey ?? null;
+
+    await row.update({
+      pages: mergedPages,
+      pageCount: mergedPages.length,
+      extractedText: fullText || null,
+      audioUrl: primaryAudioKey,
+      status: ReadingStatus.COMPLETED,
+      errorMessage: null,
     });
   }
 
@@ -163,7 +298,7 @@ export class ReadingHistoriesProcessor extends WorkerHost {
         `${permanent ? ', final' : ''}): ${err.message}`,
     );
 
-    if (!permanent) return; // BullMQ will retry, keep the current status
+    if (!permanent) return;
 
     await this.readingHistoryModel.update(
       {

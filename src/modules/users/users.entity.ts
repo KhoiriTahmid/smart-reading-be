@@ -37,7 +37,7 @@ export class UserModel extends BaseModel {
     type: DataType.STRING,
     allowNull: true,
   })
-  declare deviceId?: string;
+  declare deviceId?: string | null;
 
   @BelongsTo(() => DeviceModel)
   declare device: DeviceModel;

@@ -4,6 +4,7 @@ import { AppModule } from './app.module';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import * as appJSON from '../app.json';
 import { ValidationPipe } from '@nestjs/common';
+import { WsAdapter } from '@nestjs/platform-ws';
 import { Logger } from 'nestjs-pino';
 
 const cookieParser = require('cookie-parser');
@@ -11,6 +12,7 @@ const cookieParser = require('cookie-parser');
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
 
+  app.useWebSocketAdapter(new WsAdapter(app));
   app.useLogger(app.get(Logger));
 
   app.enableCors({

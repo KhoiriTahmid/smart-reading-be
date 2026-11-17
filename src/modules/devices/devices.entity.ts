@@ -47,6 +47,31 @@ export class DeviceModel extends BaseModelWithMetaUser {
   })
   declare lastSeenAt: string;
 
+  @Column({
+    type: DataType.UUID,
+    allowNull: true,
+  })
+  declare activeReadingHistoryId: string | null;
+
+  @Column({
+    type: DataType.UUID,
+    allowNull: true,
+  })
+  declare activeSessionUserId: string | null;
+
+  @Column({
+    type: DataType.DATE,
+    allowNull: true,
+  })
+  declare sessionExpiresAt: Date | null;
+
+  @Column({
+    type: DataType.STRING(20),
+    allowNull: true,
+    defaultValue: 'PRIVATE',
+  })
+  declare activeSessionVisibility: 'PUBLIC' | 'PRIVATE' | null;
+
   @ForeignKey(() => UserModel)
   @Column({
     type: DataType.UUID,

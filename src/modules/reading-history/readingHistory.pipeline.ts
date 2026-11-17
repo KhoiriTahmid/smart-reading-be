@@ -2,6 +2,7 @@ import { JobsOptions } from 'bullmq';
 
 export const READINGS_QUEUE = 'readings';
 export const READING_JOB_NAME = 'process';
+export const READING_APPEND_JOB_NAME = 'process-append';
 
 export const READING_VOICES = ['female', 'male'] as const;
 export type ReadingVoice = (typeof READING_VOICES)[number];

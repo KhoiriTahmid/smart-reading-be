@@ -91,10 +91,36 @@ export class UsersService {
       },
       include: [
         { model: RoleModel, as: 'role', attributes: { exclude: [] } },
-        { model: DeviceModel, as: 'device', attributes: { exclude: [] } },
+        {
+          model: DeviceModel,
+          as: 'device',
+          attributes: { exclude: ['apiKeyHash'] },
+        },
       ],
     });
     if (!result) throw new NotFoundException();
+
+    // Auto-end & unpair device session if 30 minutes of inactivity have elapsed
+    if (
+      result.device &&
+      result.device.sessionExpiresAt &&
+      new Date(result.device.sessionExpiresAt) <= new Date()
+    ) {
+      await result.device
+        .update({
+          activeReadingHistoryId: null,
+          activeSessionUserId: null,
+          sessionExpiresAt: null,
+          activeSessionVisibility: null,
+        })
+        .catch(() => undefined);
+      await this.userModel
+        .update({ deviceId: null }, { where: { userId } })
+        .catch(() => undefined);
+      result.setDataValue('deviceId', null as any);
+      result.setDataValue('device', null as any);
+    }
+
     return result;
   }
 
