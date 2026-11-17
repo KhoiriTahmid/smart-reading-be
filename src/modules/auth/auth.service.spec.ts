@@ -20,12 +20,18 @@ describe('AuthService', () => {
     updateRefreshToken: jest.fn(),
   };
   const jwt = { sign: jest.fn() };
+  const mailService = {
+    enqueueVerificationEmail: jest.fn(),
+    enqueueResetPasswordEmail: jest.fn(),
+  };
   let service: AuthService;
 
   const user = {
     userId: 'u-1',
+    name: 'A',
     email: 'a@b.com',
     passwordHash: 'hashed',
+    isEmailVerified: true,
     role: { permissions: { DASHBOARD: true } },
   };
 
@@ -33,10 +39,11 @@ describe('AuthService', () => {
     jest.clearAllMocks();
     process.env.JWT_SECRET_ACCESS = 'access-secret';
     process.env.JWT_SECRET_REFRESH = 'refresh-secret';
+    process.env.JWT_SECRET_EMAIL_VERIFY = 'verify-secret';
     jwt.sign.mockImplementation(
       (_payload: unknown, opts: { secret: string }) => `token-${opts.secret}`,
     );
-    service = new AuthService(users as any, jwt as any);
+    service = new AuthService(users as any, jwt as any, mailService as any);
   });
 
   describe('validateUserByEmail', () => {
@@ -113,10 +120,10 @@ describe('AuthService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('trims the email, creates the user and returns tokens', async () => {
+    it('trims the email, creates the user and enqueues verification email', async () => {
       users.findOneByEmail.mockResolvedValue(null);
       users.create.mockResolvedValue(user);
-      const tokens = await service.signupByEmail({
+      const res = await service.signupByEmail({
         name: 'A',
         email: '  a@b.com ',
         password: 'pw',
@@ -126,7 +133,12 @@ describe('AuthService', () => {
         email: 'a@b.com',
         password: 'pw',
       });
-      expect(tokens.access_token).toBe('token-access-secret');
+      expect(mailService.enqueueVerificationEmail).toHaveBeenCalledWith({
+        email: 'a@b.com',
+        name: 'A',
+        token: 'token-verify-secret',
+      });
+      expect(res.message).toContain('Registration successful');
     });
   });
 
