@@ -78,11 +78,13 @@ export class ReadingHistoriesProcessor extends WorkerHost {
       const totalPages =
         ocrResult.total_pages ?? (ocrResult.pages?.length || 1);
       const pagesData: ReadingHistoryPage[] = ocrResult.pages?.length
-        ? ocrResult.pages.map((p) => ({
+        ? ocrResult.pages.map((p, idx) => ({
             pageNumber: p.page_number,
             text: p.text,
             lines: p.lines,
             avgConfidence: p.avg_confidence,
+            sourceFileKey: row.sourceFileKey,
+            sourcePageNumber: p.page_number ?? idx + 1,
           }))
         : [
             {
@@ -90,6 +92,8 @@ export class ReadingHistoriesProcessor extends WorkerHost {
               text: clean,
               lines: ocrResult.lines,
               avgConfidence: ocrResult.avg_confidence,
+              sourceFileKey: row.sourceFileKey,
+              sourcePageNumber: 1,
             },
           ];
 
@@ -215,6 +219,8 @@ export class ReadingHistoriesProcessor extends WorkerHost {
           text: p.text,
           lines: p.lines,
           avgConfidence: p.avg_confidence,
+          sourceFileKey: scanKey,
+          sourcePageNumber: p.page_number ?? idx + 1,
         }))
       : [
           {
@@ -222,6 +228,8 @@ export class ReadingHistoriesProcessor extends WorkerHost {
             text: clean,
             lines: ocrResult.lines,
             avgConfidence: ocrResult.avg_confidence,
+            sourceFileKey: scanKey,
+            sourcePageNumber: 1,
           },
         ];
 

@@ -425,6 +425,8 @@ export class ReadingHistoriesService {
         for (const p of row.pages) {
           combinedPages.push({
             ...p,
+            sourceFileKey: p.sourceFileKey ?? row.sourceFileKey ?? null,
+            sourcePageNumber: p.sourcePageNumber ?? p.pageNumber,
             pageNumber: nextPageNum++,
           });
         }
@@ -433,6 +435,8 @@ export class ReadingHistoriesService {
           pageNumber: nextPageNum++,
           text: row.extractedText,
           audioKey: row.audioUrl ?? null,
+          sourceFileKey: row.sourceFileKey ?? null,
+          sourcePageNumber: 1,
         });
       }
     }
@@ -545,9 +549,18 @@ export class ReadingHistoriesService {
             : []
         ) as string[];
 
-        const keys = [row.sourceFileKey, row.audioUrl, ...pageAudioKeys].filter(
-          (k): k is string => !!k,
-        );
+        const pageSourceKeys = (
+          Array.isArray(row.pages)
+            ? row.pages.map((p) => p.sourceFileKey).filter(Boolean)
+            : []
+        ) as string[];
+
+        const keys = [
+          row.sourceFileKey,
+          row.audioUrl,
+          ...pageAudioKeys,
+          ...pageSourceKeys,
+        ].filter((k): k is string => !!k);
         const uniqueKeys = Array.from(new Set(keys));
         await Promise.all(
           uniqueKeys.map((k) =>
@@ -579,12 +592,22 @@ export class ReadingHistoriesService {
 
     const pages = Array.isArray(data.pages)
       ? await Promise.all(
-          data.pages.map(async (page: any) => ({
-            ...page,
-            audioUrl: page.audioKey
-              ? await this.storage.getPresignedUrl(page.audioKey)
-              : null,
-          })),
+          data.pages.map(async (page: any) => {
+            const pageSourceKey = page.sourceFileKey;
+            const pageImageUrl = pageSourceKey
+              ? pageSourceKey === sourceFileKey
+                ? imageUrl
+                : await this.storage.getPresignedUrl(pageSourceKey)
+              : imageUrl;
+            const { sourceFileKey: _hiddenSourceKey, ...restPage } = page;
+            return {
+              ...restPage,
+              imageUrl: pageImageUrl,
+              audioUrl: page.audioKey
+                ? await this.storage.getPresignedUrl(page.audioKey)
+                : null,
+            };
+          }),
         )
       : data.pages;
 
