@@ -198,6 +198,14 @@ export class ReadingHistoriesProcessor extends WorkerHost {
     const ocrResult = await this.ocrClient.ocr(scanKey, lang);
     const clean = ocrResult.text.trim();
     if (!clean) {
+      if (Array.isArray(row.pages) && row.pages.length > 0) {
+        await row.update({
+          status: ReadingStatus.COMPLETED,
+          errorMessage: null,
+          remark: 'Last scanned spread had no readable text',
+        });
+        return;
+      }
       throw new UnrecoverableError('No text found in the scanned pages');
     }
 
